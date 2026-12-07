@@ -1,0 +1,205 @@
+name: DevSecOps CI/CD
+
+# Run on every push / pull request to main, and manually from the Actions tab
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+# Least privilege: the GITHUB_TOKEN can only read the code by default
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: devsecops-app
+
+jobs:
+  # ---------------------------------------------------------------
+  # 1. Secrets detection (TP2) - stop everything if a secret leaked
+  # ---------------------------------------------------------------
+  secrets-scan:
+    name: 1. Secrets scan (Gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # full history, so Gitleaks also sees older commits
+
+      - name: Run Gitleaks scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload Gitleaks report
+        if: always() # upload the report even when leaks were found
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitleaks-report
+          path: results.sarif
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------
+  # 2. Unit tests + SAST (Bandit) + vulnerable dependencies (pip-audit)
+  # ---------------------------------------------------------------
+  test:
+    name: 2. Tests, SAST & dependency audit
+    needs: secrets-scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Bandit - static security analysis of the code
+        run: bandit -r app.py
+
+      - name: pip-audit - known vulnerabilities in dependencies
+        run: pip-audit -r requirements.txt
+
+      - name: Run unit tests with coverage
+        run: pytest --cov=. --cov-report=xml --cov-report=term
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-report
+          path: coverage.xml
+
+  # ---------------------------------------------------------------
+  # 3. Code quality + Quality Gate (TP3)
+  # ---------------------------------------------------------------
+  sonarcloud:
+    name: 3. Code quality (SonarCloud)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # SonarCloud needs history for "new code" detection
+
+      - name: Download coverage report
+        uses: actions/download-artifact@v8
+        with:
+          name: coverage-report
+
+      - name: SonarCloud scan
+        uses: SonarSource/sonarqube-scan-action@v8
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          # qualitygate.wait=true -> the pipeline fails if the Quality Gate fails
+          args: >
+            -Dsonar.organization=${{ secrets.SONAR_ORGANIZATION }}
+            -Dsonar.projectKey=${{ secrets.SONAR_PROJECT_KEY }}
+            -Dsonar.qualitygate.wait=true
+
+  # ---------------------------------------------------------------
+  # 4. Docker build, smoke test, Trivy scan, push (TP1 + TP2)
+  # ---------------------------------------------------------------
+  docker:
+    name: 4. Docker build, scan (Trivy) & push
+    needs: sonarcloud
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # to send Trivy results to the GitHub "Security" tab
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build Docker image
+        run: docker build -t $IMAGE_NAME:${{ github.sha }} .
+
+      - name: Test Docker image locally
+        run: |
+          docker run -d --name app-test -p 8080:8080 $IMAGE_NAME:${{ github.sha }}
+          # wait until the app answers (max ~30s)
+          for i in $(seq 1 15); do curl -fs http://localhost:8080/health && break; sleep 2; done
+          # these fail the step if the app is not working
+          curl -f http://localhost:8080/health
+          curl -f http://localhost:8080/metrics > /dev/null
+          docker logs app-test
+          docker rm -f app-test
+
+      - name: Show image details (name, tag, size)
+        run: docker image ls $IMAGE_NAME
+
+      - name: Trivy scan - full report
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          format: table
+          output: trivy-report.txt
+          severity: CRITICAL,HIGH,MEDIUM
+          exit-code: "0" # report only, never fails
+
+      - name: Trivy scan - SARIF for GitHub Security tab
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+          skip-setup-trivy: true
+
+      - name: Upload Trivy results to GitHub Security tab
+        if: always()
+        continue-on-error: true # code scanning needs a public repo (or GitHub Advanced Security)
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy
+
+      - name: Upload Trivy report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: trivy-report
+          path: |
+            trivy-report.txt
+            trivy-results.sarif
+          if-no-files-found: ignore
+
+      - name: Trivy scan - security gate (fails on CRITICAL/HIGH)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true # only fail on vulnerabilities that have a fix
+          exit-code: "1"
+          skip-setup-trivy: true
+
+      # ---- Only on main, and only if every check above passed ----
+      - name: Login to Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Push Docker image to Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          HUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/devsecops-app
+        run: |
+          docker tag $IMAGE_NAME:${{ github.sha }} $HUB_IMAGE:latest
+          docker tag $IMAGE_NAME:${{ github.sha }} $HUB_IMAGE:${{ github.sha }}
+          docker push $HUB_IMAGE:latest
+          docker push $HUB_IMAGE:${{ github.sha }}
