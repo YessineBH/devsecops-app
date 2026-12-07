@@ -125,7 +125,11 @@ The Prometheus data source and the **"DevSecOps App - Flask"** dashboard are pro
 | 1 | Add the fake GitHub token from TP2 to `app.py` (`GITHUB_TOKEN = "ghp_` followed by 36 letters/digits `"`), commit `test: inject fake secret`, push | ❌ Gitleaks fails, nothing else runs |
 | 2 | Remove the line, commit `fix: remove leaked secret`, push | ✅ Pipeline passes again (but the secret is still in Git history: in real life you must **revoke** it) |
 | 3 | Change `flask==3.1.3` to `flask==3.1.2` in `requirements.txt` | ❌ pip-audit fails (PYSEC-2026-2151) |
+<<<<<<< HEAD
 | 4 | Change the Dockerfile base image to an old one, e.g. `python:3.8-slim` | ❌ Trivy finds CRITICAL/HIGH CVEs |
+=======
+| 4 | Delete the `RUN apt-get update ... upgrade ...` block (Debian security patches) from the Dockerfile | ❌ Trivy finds HIGH CVEs (OpenSSL, zstd) |
+>>>>>>> master
 | 5 | Add `eval(request.args.get("x"))` in a route | ❌ Bandit flags insecure code |
 | 6 | Open a pull request instead of pushing to main | ✅ Checks run, but **no push** to Docker Hub |
 
