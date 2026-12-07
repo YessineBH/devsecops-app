@@ -1,4 +1,3 @@
-# Dependabot opens pull requests when a dependency has an update or a security fix
 version: 2
 updates:
   - package-ecosystem: pip

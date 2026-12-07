@@ -1,15 +1,11 @@
-"""Simple task list API used to demonstrate a DevSecOps pipeline."""
-
 from flask import Flask, jsonify, request
 from prometheus_flask_exporter import PrometheusMetrics
 
 app = Flask(__name__)
 
-# Exposes /metrics for Prometheus (same role as Spring Actuator in TP4)
 metrics = PrometheusMetrics(app)
 metrics.info("app_info", "Application info", version="1.0.0")
 
-# In-memory storage: enough for a demo, no database needed
 tasks = {}
 next_id = 1
 
