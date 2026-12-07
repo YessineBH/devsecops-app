@@ -187,3 +187,4 @@ jobs:
           docker tag $IMAGE_NAME:${{ github.sha }} $HUB_IMAGE:${{ github.sha }}
           docker push $HUB_IMAGE:latest
           docker push $HUB_IMAGE:${{ github.sha }}
+#test
