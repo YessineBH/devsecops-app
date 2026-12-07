@@ -1,6 +1,6 @@
 services:
   app:
-    build: ..                     # or use your Docker Hub image: <username>/devsecops-app:latest
+    build: ..
     container_name: devsecops-app
     ports:
       - "8080:8080"
@@ -26,10 +26,8 @@ services:
       - "3000:3000"
     environment:
       - GF_SECURITY_ADMIN_USER=admin
-      # read from a local .env file (never committed); falls back to "admin" for the demo
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
     volumes:
-      # Data source + dashboard are created automatically (no manual clicks)
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
