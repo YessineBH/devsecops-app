@@ -61,8 +61,10 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install dependencies
-        run: pip install -r requirements-dev.txt
+      - name: Build project (install dependencies + compile)
+        run: |
+          pip install -r requirements-dev.txt
+          python -m compileall -q app.py
 
       - name: Bandit - static security analysis of the code
         run: bandit -r app.py
